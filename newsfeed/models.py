@@ -4,7 +4,7 @@ from django.utils import timezone
 from django.utils.text import slugify
 from django.urls import reverse
 
-from core.validators import validate_image_extension
+from core.fields import WebImageField
 
 
 class FeedItem(models.Model):
@@ -28,7 +28,7 @@ class FeedItem(models.Model):
     slug = models.SlugField(max_length=220, unique=True, blank=True)
     summary = models.CharField(max_length=300, help_text="Short teaser shown on the feed card")
     body = models.TextField()
-    image = models.ImageField(upload_to='newsfeed/', blank=True, null=True, validators=[validate_image_extension])
+    image = WebImageField(upload_to='newsfeed/', blank=True, null=True)
     event_date = models.DateTimeField(blank=True, null=True, help_text="For events/reminders")
     is_pinned = models.BooleanField(default=False, help_text="Live items are auto-pinned")
     is_featured = models.BooleanField(default=False, help_text="Keep this item visible indefinitely, ignoring its expiry date")

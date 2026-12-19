@@ -1,7 +1,7 @@
 from django.db import models
 from django.conf import settings
 from finance.choices import Currency
-from core.validators import validate_image_extension
+from core.fields import WebImageField
 
 
 class Activity(models.Model):
@@ -17,7 +17,7 @@ class Activity(models.Model):
     name = models.CharField(max_length=150)
     category = models.CharField(max_length=30, choices=Category.choices)
     description = models.TextField()
-    image = models.ImageField(upload_to='aff/activities/', blank=True, null=True, validators=[validate_image_extension])
+    image = WebImageField(upload_to='aff/activities/', blank=True, null=True)
     schedule_text = models.CharField(max_length=200, blank=True, help_text="e.g. Every last Saturday of the month")
     led_by = models.CharField(max_length=150, blank=True)
     is_active = models.BooleanField(default=True)

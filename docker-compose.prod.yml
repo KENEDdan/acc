@@ -12,8 +12,8 @@
 #
 # `nginx` terminates TLS using a Cloudflare Origin Certificate (see
 # nginx/README.md) and reverse-proxies everything, including static/media
-# URLs, to `web` — whitenoise (already in INSTALLED_APPS) serves those
-# straight out of gunicorn, so nginx doesn't need its own copy of either.
+# URLs, to `web` — whitenoise serves static files and core.media.serve_media
+# serves uploads (whitenoise can't), so nginx doesn't need its own copy of either.
 # `web` itself is not exposed to the host, only reachable through nginx.
 services:
   db:

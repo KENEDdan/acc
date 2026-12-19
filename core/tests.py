@@ -1,8 +1,16 @@
 import json
+import tempfile
+from io import BytesIO
+from pathlib import Path
+from unittest import mock
 
-from django.test import TestCase, Client
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, TestCase, Client
 from django.contrib.auth import get_user_model
+from PIL import Image
 
+from core.images import normalize_image
 from newsfeed.models import FeedItem
 from django.utils import timezone
 import datetime
@@ -146,3 +154,149 @@ class AiAssistantReplyTests(TestCase):
     def test_aff_keyword_does_not_match_substring_in_other_words(self):
         # Regression: 'aff' is a real keyword, but must be word-boundary matched.
         self.assertNotIn('Apostles', self._ask('affording rent is hard for me'))
+
+
+def image_upload(name, image_format, mode='RGB', size=(40, 20), **save_kwargs):
+    buffer = BytesIO()
+    Image.new(mode, size, 'red').save(buffer, image_format, **save_kwargs)
+    return SimpleUploadedFile(name, buffer.getvalue())
+
+
+class NormalizeImageTests(SimpleTestCase):
+    def test_browser_formats_are_stored_unchanged(self):
+        for name, image_format in [
+            ('a.jpg', 'JPEG'), ('a.JPEG', 'JPEG'), ('a.png', 'PNG'),
+            ('a.gif', 'GIF'), ('a.webp', 'WEBP'), ('a.avif', 'AVIF'),
+        ]:
+            with self.subTest(name=name):
+                upload = image_upload(name, image_format)
+                original = upload.read()
+                result = normalize_image(upload)
+                self.assertEqual(result.name, name)
+                self.assertEqual(result.read(), original)
+
+    def test_other_formats_become_jpeg(self):
+        for name, image_format in [
+            ('a.heic', 'HEIF'), ('a.tiff', 'TIFF'), ('a.bmp', 'BMP'), ('a.jp2', 'JPEG2000'), ('a.ppm', 'PPM'),
+        ]:
+            with self.subTest(name=name):
+                result = normalize_image(image_upload(name, image_format))
+                self.assertEqual(result.name, 'a.jpg')
+                self.assertEqual(result.content_type, 'image/jpeg')
+                self.assertEqual(Image.open(result).format, 'JPEG')
+
+    def test_phone_mpo_photo_is_kept_as_jpeg(self):
+        second_frame = Image.new('RGB', (40, 20), 'blue')
+        upload = image_upload('a.jpg', 'MPO', save_all=True, append_images=[second_frame])
+        self.assertEqual(Image.open(upload).format, 'MPO')
+        self.assertEqual(normalize_image(upload).name, 'a.jpg')
+
+    def test_transparency_survives_conversion(self):
+        result = normalize_image(image_upload('logo.tiff', 'TIFF', mode='RGBA'))
+        self.assertEqual(result.name, 'logo.png')
+        self.assertEqual(Image.open(result).mode, 'RGBA')
+
+    def test_rotation_is_applied_when_converting(self):
+        exif = Image.Exif()
+        exif[0x0112] = 6  # "rotate 90 degrees to display"
+        result = normalize_image(image_upload('a.tiff', 'TIFF', exif=exif))
+        self.assertEqual(Image.open(result).size, (20, 40))
+
+    def test_extension_follows_the_actual_contents(self):
+        self.assertEqual(normalize_image(image_upload('a.jfif', 'JPEG')).name, 'a.jpg')
+        self.assertEqual(normalize_image(image_upload('photo', 'PNG')).name, 'photo.png')
+        self.assertEqual(normalize_image(image_upload('page.html', 'GIF')).name, 'page.gif')
+        mislabelled_heic = normalize_image(image_upload('iphone.jpg', 'HEIF'))
+        self.assertEqual(Image.open(mislabelled_heic).format, 'JPEG')
+
+    def test_large_converted_images_are_scaled_down(self):
+        result = normalize_image(image_upload('a.bmp', 'BMP', size=(4000, 1000)))
+        self.assertEqual(Image.open(result).size, (2560, 640))
+
+    def test_non_images_are_rejected(self):
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+        for name, content in [('a.jpg', b'not an image'), ('a.svg', svg), ('a.png', b'%PDF-1.4')]:
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                normalize_image(SimpleUploadedFile(name, content))
+
+    def test_damaged_image_is_rejected(self):
+        content = image_upload('a.tiff', 'TIFF').read()
+        with self.assertRaises(ValidationError):
+            normalize_image(SimpleUploadedFile('a.tiff', content[:len(content) // 2]))
+
+    def test_too_many_pixels_rejected(self):
+        with mock.patch('core.images.MAX_PIXELS', 100), self.assertRaisesMessage(ValidationError, 'too large'):
+            normalize_image(image_upload('a.png', 'PNG'))
+
+
+class ServeMediaTests(TestCase):
+    """The test runner forces DEBUG=False, so these behave like production."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        override = self.settings(MEDIA_ROOT=folder.name)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.root = Path(folder.name)
+
+    def add_file(self, path):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b'data')
+        return f'/media/{path}'
+
+    def login_as(self, role):
+        self.client.force_login(User.objects.create_user(username=role, password='x', role=role))
+
+    def test_public_images_are_served_with_an_image_type(self):
+        for name, content_type in [
+            ('a.jpg', 'image/jpeg'), ('a.webp', 'image/webp'), ('a.avif', 'image/avif'), ('old.jfif', 'image/jpeg'),
+        ]:
+            with self.subTest(name=name):
+                response = self.client.get(self.add_file(f'newsfeed/{name}'))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response['Content-Type'], content_type)
+                self.assertIn('public', response['Cache-Control'])
+                self.assertEqual(b''.join(response.streaming_content), b'data')
+
+    def test_missing_file_is_404(self):
+        self.assertEqual(self.client.get('/media/newsfeed/nope.jpg').status_code, 404)
+
+    def test_giving_proofs_hidden_from_public_and_other_roles(self):
+        url = self.add_file('church/giving/proofs/slip.jpg')
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get('/media/newsfeed/../church/giving/proofs/slip.jpg').status_code, 404)
+        self.assertEqual(self.client.get('/media/newsfeed/%2e%2e/church/giving/proofs/slip.jpg').status_code, 404)
+        self.login_as('church_media')
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_finance_can_view_giving_proofs_uncached(self):
+        url = self.add_file('church/giving/proofs/slip.jpg')
+        user = User.objects.create_user(username='fin', password='x', role='church_finance', two_factor_enabled=True)
+        self.client.force_login(user)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Cache-Control'], 'private, no-store')
+        self.assertEqual(b''.join(response.streaming_content), b'data')
+
+    def test_unlisted_folders_are_private(self):
+        self.assertEqual(self.client.get(self.add_file('profile_photos/me.jpg')).status_code, 404)
+
+    def test_published_feed_image_displays_on_the_home_page(self):
+        self.login_as('church_info')
+        now = timezone.now()
+        response = self.client.post('/church/feed/new/', {
+            'item_type': 'news', 'title': 'Sunday photos', 'summary': 's', 'body': 'b', 'is_active': 'on',
+            'published_at': now.strftime('%Y-%m-%dT%H:%M'),
+            'expires_at': (now + datetime.timedelta(days=7)).strftime('%Y-%m-%dT%H:%M'),
+            'image': image_upload('IMG_0001.HEIC', 'HEIF'),
+        })
+        self.assertEqual(response.status_code, 302)
+        item = FeedItem.objects.get(title='Sunday photos')
+        self.assertEqual(item.image.name, 'newsfeed/IMG_0001.jpg')
+        self.client.logout()
+        self.assertContains(self.client.get('/church/'), item.image.url)
+        image = self.client.get(item.image.url)
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(Image.open(BytesIO(b''.join(image.streaming_content))).format, 'JPEG')
