@@ -44,9 +44,9 @@ DECODERS = (*(f for f in WEB_FORMATS if f != 'MPO'), *CONVERTED_FORMATS)
 ACCEPT_ATTRIBUTE = 'image/*,.jfif,.heic,.heif,.avif,.tif,.tiff,.bmp,.jp2'
 
 MAX_PIXELS = 64_000_000
-# Converting means decoding the whole picture into memory, on a server with about
-# 130 MB to spare. Fits a standard 12 MP phone photo; raise it if the server grows.
-MAX_CONVERTED_PIXELS = 13_000_000
+# Converting means decoding the whole picture into memory (about 8 MB per megapixel),
+# which the 1 GB server can only do thanks to its swap file. Fits 24 MP phone photos.
+MAX_CONVERTED_PIXELS = 25_000_000
 MAX_CONVERTED_SIDE = 2560
 
 UNSUPPORTED_MESSAGE = (
