@@ -9,10 +9,12 @@ SVG is deliberately not accepted: it can carry JavaScript, which would run on
 our own domain when the file is opened.
 """
 import mimetypes
+import tempfile
 from io import BytesIO
 from pathlib import Path
 
 from django.core.exceptions import ValidationError
+from django.core.files import locks
 from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
@@ -34,14 +36,17 @@ WEB_FORMATS = {
     'WEBP': ('.webp',),
     'AVIF': ('.avif',),
 }
-CONVERTED_FORMATS = ('HEIF', 'TIFF', 'BMP', 'DIB', 'ICO', 'JPEG2000', 'PPM')
+CONVERTED_FORMATS = ('HEIF', 'TIFF', 'BMP', 'DIB', 'JPEG2000', 'PPM')
 # An explicit list, so Pillow's riskier decoders (EPS/Ghostscript, PSD, ...) never see uploads.
 DECODERS = (*(f for f in WEB_FORMATS if f != 'MPO'), *CONVERTED_FORMATS)
 
 # "image/*" alone hides HEIC and friends in some desktop file pickers.
 ACCEPT_ATTRIBUTE = 'image/*,.jfif,.heic,.heif,.avif,.tif,.tiff,.bmp,.jp2'
 
-MAX_PIXELS = 64_000_000  # decoding needs 3-4 bytes per pixel, and the server has 1 GB of RAM
+MAX_PIXELS = 64_000_000
+# Converting means decoding the whole picture into memory, on a server with about
+# 130 MB to spare. Fits a standard 12 MP phone photo; raise it if the server grows.
+MAX_CONVERTED_PIXELS = 13_000_000
 MAX_CONVERTED_SIDE = 2560
 
 UNSUPPORTED_MESSAGE = (
@@ -56,20 +61,22 @@ def normalize_image(upload):
         upload.seek(0)
         with Image.open(upload, formats=DECODERS) as image:
             image_format = image.format
-            too_large = image.width * image.height > MAX_PIXELS
+            max_pixels = MAX_PIXELS if image_format in WEB_FORMATS else MAX_CONVERTED_PIXELS
+            too_large = image.width * image.height > max_pixels
             if not too_large:
                 if image_format in WEB_FORMATS:
                     image.verify()
                 else:
                     content, extension = _convert(image)
     except Image.DecompressionBombError:
-        too_large = True
+        max_pixels, too_large = MAX_PIXELS, True
     except Exception as exc:  # Pillow raises many different types on bad input
         raise ValidationError(UNSUPPORTED_MESSAGE, code='invalid_image') from exc
 
     if too_large:
         raise ValidationError(
-            f"This image is too large. The maximum is {MAX_PIXELS // 1_000_000} megapixels.",
+            f"This image is too large. The maximum for this format is {max_pixels // 1_000_000} "
+            "megapixels. Make it smaller, or save it as JPG, and try again.",
             code='image_too_large',
         )
 
@@ -87,9 +94,18 @@ def normalize_image(upload):
 
 
 def _convert(image):
+    # One conversion at a time across all worker processes, to bound memory use.
+    with open(Path(tempfile.gettempdir()) / 'acc-image-convert.lock', 'wb') as lock:
+        locks.lock(lock, locks.LOCK_EX)
+        return _convert_locked(image)
+
+
+def _convert_locked(image):
     icc_profile = image.info.get('icc_profile')
-    image = ImageOps.exif_transpose(image)
     transparent = image.has_transparency_data
+    if image.mode in ('RGB', 'RGBA', 'L'):  # shrink before anything that copies the full-size picture
+        image.thumbnail((MAX_CONVERTED_SIDE, MAX_CONVERTED_SIDE))
+    image = ImageOps.exif_transpose(image)
     image = image.convert('RGBA' if transparent else 'RGB')
     image.thumbnail((MAX_CONVERTED_SIDE, MAX_CONVERTED_SIDE))
     output = BytesIO()

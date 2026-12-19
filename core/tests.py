@@ -228,6 +228,12 @@ class NormalizeImageTests(SimpleTestCase):
         with mock.patch('core.images.MAX_PIXELS', 100), self.assertRaisesMessage(ValidationError, 'too large'):
             normalize_image(image_upload('a.png', 'PNG'))
 
+    def test_converted_formats_have_a_lower_pixel_limit(self):
+        with mock.patch('core.images.MAX_CONVERTED_PIXELS', 100):
+            normalize_image(image_upload('a.png', 'PNG'))
+            with self.assertRaisesMessage(ValidationError, 'too large'):
+                normalize_image(image_upload('a.heic', 'HEIF'))
+
 
 class ServeMediaTests(TestCase):
     """The test runner forces DEBUG=False, so these behave like production."""
