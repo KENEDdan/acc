@@ -1,7 +1,7 @@
 import posixpath
 
 from django.conf import settings
-from django.http import Http404
+from django.http import Http404, HttpResponseNotFound
 from django.views.decorators.http import require_safe
 from django.views.static import serve
 
@@ -33,9 +33,14 @@ def serve_media(request, path):
     nothing when DEBUG is off, and whitenoise only handles static files."""
     path = posixpath.normpath(path).lstrip('/')  # before the checks, so `..` can't dodge them
     is_public = path.startswith(PUBLIC_FOLDERS)
-    if not is_public and not _can_view_private(request.user, path):
-        raise Http404("File not found")
-    response = serve(request, path, document_root=settings.MEDIA_ROOT)
+    try:
+        if not is_public and not _can_view_private(request.user, path):
+            raise Http404
+        response = serve(request, path, document_root=settings.MEDIA_ROOT)
+    except Http404:
+        # Otherwise Cloudflare tells browsers to remember the 404 for 4 hours,
+        # hiding the image from those visitors even once it is available.
+        return HttpResponseNotFound("File not found", headers={'Cache-Control': 'no-store'})
     # Cloudflare caches image URLs by default, so private files must opt out.
     response['Cache-Control'] = 'public, max-age=86400' if is_public else 'private, no-store'
     return response

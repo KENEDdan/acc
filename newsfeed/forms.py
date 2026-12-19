@@ -2,6 +2,18 @@ from django import forms
 from .models import FeedItem
 
 
+class DateTimePicker(forms.DateTimeInput):
+    """Browser date-and-time picker, to the minute.
+
+    Never include seconds in the value: browsers count valid times in one-minute
+    steps from it, so 14:51:06 makes them reject every time not ending in :06.
+    """
+    input_type = 'datetime-local'
+
+    def __init__(self, attrs=None):
+        super().__init__(attrs, format='%Y-%m-%dT%H:%M')
+
+
 class FeedItemForm(forms.ModelForm):
     class Meta:
         model = FeedItem
@@ -9,9 +21,9 @@ class FeedItemForm(forms.ModelForm):
         widgets = {
             'summary': forms.TextInput(attrs={'maxlength': 300, 'placeholder': 'Short teaser shown on the feed card'}),
             'body': forms.Textarea(attrs={'rows': 6}),
-            'event_date': forms.DateTimeInput(attrs={'type': 'datetime-local'}),
-            'published_at': forms.DateTimeInput(attrs={'type': 'datetime-local'}),
-            'expires_at': forms.DateTimeInput(attrs={'type': 'datetime-local'}),
+            'event_date': DateTimePicker(),
+            'published_at': DateTimePicker(),
+            'expires_at': DateTimePicker(),
         }
 
     def clean(self):

@@ -267,7 +267,9 @@ class ServeMediaTests(TestCase):
                 self.assertEqual(b''.join(response.streaming_content), b'data')
 
     def test_missing_file_is_404(self):
-        self.assertEqual(self.client.get('/media/newsfeed/nope.jpg').status_code, 404)
+        response = self.client.get('/media/newsfeed/nope.jpg')
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response['Cache-Control'], 'no-store')
 
     def test_giving_proofs_hidden_from_public_and_other_roles(self):
         url = self.add_file('church/giving/proofs/slip.jpg')

@@ -2,6 +2,7 @@ from django.test import TestCase
 from django.utils import timezone
 import datetime
 
+from newsfeed.forms import FeedItemForm
 from newsfeed.models import FeedItem, FeedItemManager
 
 
@@ -69,3 +70,28 @@ class FeedItemManagerActiveTests(TestCase):
         church_results = list(FeedItemManager.active(scope=FeedItem.Scope.CHURCH))
         self.assertEqual(len(church_results), 1)
         self.assertEqual(church_results[0].title, 'Church Item')
+
+
+class FeedItemFormDateTimeTests(TestCase):
+    def test_prefilled_times_have_no_seconds(self):
+        now = timezone.make_aware(datetime.datetime(2026, 12, 19, 14, 51, 6))
+        form = FeedItemForm(initial={'published_at': now, 'expires_at': now})
+        for name in ('published_at', 'expires_at'):
+            self.assertIn('type="datetime-local"', str(form[name]))
+            self.assertIn('value="2026-12-19T14:51"', str(form[name]))
+
+    def test_existing_item_is_prefilled_in_local_time(self):
+        item = make_item(expires_at=datetime.datetime(2026, 12, 25, 7, 5, 33, tzinfo=datetime.timezone.utc))
+        self.assertIn('value="2026-12-25T09:05"', str(FeedItemForm(instance=item)['expires_at']))
+
+    def test_any_chosen_minute_is_saved_exactly(self):
+        form = FeedItemForm({
+            'item_type': 'news', 'title': 't', 'summary': 's', 'body': 'b',
+            'event_date': '2026-12-24T18:30', 'published_at': '2026-12-20T08:07', 'expires_at': '2027-01-03T23:59',
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        for name, expected in [
+            ('event_date', '2026-12-24 18:30:00'), ('published_at', '2026-12-20 08:07:00'),
+            ('expires_at', '2027-01-03 23:59:00'),
+        ]:
+            self.assertEqual(timezone.make_naive(form.cleaned_data[name]).isoformat(' '), expected)
